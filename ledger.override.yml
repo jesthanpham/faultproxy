@@ -1,0 +1,9 @@
+# Layered on top of the real ledger's own docker-compose.yml, which stays untouched.
+# It changes one thing: the app reaches Postgres through faultproxy, which runs on this machine.
+# socketTimeout=2 makes the app give up on a silent database after 2 seconds. The "late reply" fault holds longer.
+services:
+  app:
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://host.docker.internal:${PROXY_PORT:-6544}/ledger?socketTimeout=2"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

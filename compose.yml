@@ -1,0 +1,19 @@
+# A throwaway Postgres for the broken ledger and for trying the proxy by hand.
+# No password ("trust") and only reachable from this machine. Never put real data in it.
+name: faultproxy
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: lab
+      POSTGRES_USER: lab
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:${LAB_DB_PORT:-5544}:5432"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U lab -d lab"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
