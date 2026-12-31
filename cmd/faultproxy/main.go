@@ -15,6 +15,9 @@ import (
 const usage = `usage: faultproxy <command> [flags]
 
   proxy    run the proxy by hand and point any Postgres client at it
+  run      one seeded run against the broken ledger, then check
+  replay   run a saved plan again and compare the outcome
+  matrix   every fault against every bug, over many seeds
 
 "faultproxy <command> -h" lists the flags of a command.
 `
@@ -25,7 +28,9 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	commands := map[string]func([]string) error{"proxy": proxyCommand}
+	commands := map[string]func([]string) error{
+		"proxy": proxyCommand, "run": runCommand, "replay": replayCommand, "matrix": matrixCommand,
+	}
 	run, ok := commands[os.Args[1]]
 	if !ok {
 		fmt.Fprint(os.Stderr, usage)
@@ -42,6 +47,7 @@ func proxyCommand(args []string) error {
 	listen := f.String("listen", "127.0.0.1:6543", "where clients connect")
 	upstream := f.String("upstream", "127.0.0.1:5544", "where Postgres is")
 	lose := f.Int("lose-commit-reply", 0, "let COMMIT number N happen, then drop its reply and close the connection")
+	planPath := f.String("plan", "", "apply the rules in this plan file")
 	quiet := f.Bool("quiet", false, "don't log every message")
 	f.Parse(args)
 
@@ -54,9 +60,18 @@ func proxyCommand(args []string) error {
 		return err
 	}
 	defer p.Close()
-	if *lose > 0 {
-		p.Arm(fault.New([]fault.Rule{{Fault: fault.LostCommitReply, N: *lose}}))
+	var rules []fault.Rule
+	if *planPath != "" {
+		plan, err := fault.LoadPlan(*planPath)
+		if err != nil {
+			return err
+		}
+		rules = plan.Rules
 	}
+	if *lose > 0 {
+		rules = append(rules, fault.Rule{Fault: fault.LostCommitReply, N: *lose})
+	}
+	p.Arm(fault.New(rules))
 	log.Printf("listening on %s, forwarding to %s", p.Addr(), *upstream)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
