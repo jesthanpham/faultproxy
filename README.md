@@ -146,4 +146,3 @@ This is reproducible fault injection. The word has limits:
 | `internal/harness` | Whole runs, against the broken or the real ledger |
 
 One dependency: [pgx](https://github.com/jackc/pgx), a Postgres driver, because Go's standard library doesn't have one. The proxy itself uses only the standard library.
-[NOTES.md](NOTES.md) explains why each part is built the way it is.
