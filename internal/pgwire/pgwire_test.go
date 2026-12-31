@@ -2,9 +2,11 @@ package pgwire
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"testing"
 	"testing/iotest"
 )
@@ -184,6 +186,10 @@ func TestReplacedStatementIsNoLongerACommit(t *testing.T) {
 func TestCommitSpellings(t *testing.T) {
 	for sql, want := range map[string]bool{
 		"COMMIT": true, "commit;": true, " Commit ; ": true, "END": true, "COMMIT WORK": true, "commit transaction": true,
+		"/* c */ COMMIT": true, "-- c\nCOMMIT": true, "/* a /* nested */ b */ COMMIT": true, "COMMIT -- c": true, "COMMIT /* c */;": true,
+		"COMMIT AND CHAIN": true, "COMMIT AND NO CHAIN": true, "commit work and  chain;": true, "END TRANSACTION AND NO CHAIN": true,
+		"-- COMMIT": false, "/* COMMIT */": false, "/* COMMIT": false, "/* c */ SELECT 1": false, "SELECT '/*' COMMIT": false,
+		"/* c */ COMMIT PREPARED 'x'": false, "COMMIT AND": false, "INSERT INTO t VALUES (1); COMMIT": false,
 		"COMMIT PREPARED 'x'": false, "SELECT 'COMMIT'": false, "": false, "ROLLBACK": false,
 	} {
 		var c CommitSpotter
@@ -213,6 +219,39 @@ func TestStatementsOutsideATransaction(t *testing.T) {
 	for tag, want := range map[string]bool{"SHOW": false, "SET": false, "SELECT 1": false, "INSERT 0 1": true, "UPDATE 1": true, "DELETE 0": true} {
 		if got := s.IsStatement(msg('C', tag+"\x00")); got != want {
 			t.Errorf("%s alone: got %v, want %v", tag, got, want)
+		}
+	}
+}
+
+func TestAFalseLengthDoesNotCostMemory(t *testing.T) {
+	claim := []byte{'D', 0x3f, 0xff, 0xff, 0xff} // says a gigabyte follows, then nothing does
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := NewReader(bytes.NewReader(claim)).Next()
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("got %v", err)
+	}
+	if used := after.TotalAlloc - before.TotalAlloc; used > 1<<20 {
+		t.Errorf("five bytes made the reader allocate %d bytes", used)
+	}
+}
+
+func TestLargeMessagesArriveUnchanged(t *testing.T) {
+	for _, size := range []int{firstChunk - 1, firstChunk, firstChunk + 1, 5_000_000} {
+		raw := make([]byte, 5+size)
+		for i := range raw {
+			raw[i] = byte(i * 7)
+		}
+		raw[0] = 'D'
+		binary.BigEndian.PutUint32(raw[1:], uint32(size+4))
+		r := NewReader(io.MultiReader(bytes.NewReader(raw), bytes.NewReader([]byte("Z\x00\x00\x00\x05I"))))
+		m, err := r.Next()
+		if err != nil || !bytes.Equal(m.Raw, raw) {
+			t.Fatalf("%d bytes: changed on the way, or %v", size, err)
+		}
+		if next, err := r.Next(); err != nil || next.Type != 'Z' {
+			t.Fatalf("%d bytes: the message after it is %q, %v", size, next.Type, err)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -22,8 +23,9 @@ const (
 )
 
 const (
-	maxMessage = 1 << 30 // Postgres itself refuses anything near 1 GB
-	maxStartup = 10000   // the limit Postgres uses for a first packet
+	maxMessage = 1 << 30  // Postgres itself refuses anything near 1 GB
+	firstChunk = 64 << 10 // memory given to a message before its bytes arrive
+	maxStartup = 10000    // the limit Postgres uses for a first packet
 )
 
 // Message is one complete message. Raw is every byte of it, so it can be forwarded unchanged.
@@ -60,10 +62,16 @@ func (r *Reader) Next() (Message, error) {
 	if n < 4 || n > maxMessage {
 		return Message{}, fmt.Errorf("message %q has impossible length %d", head[0], n)
 	}
-	raw := make([]byte, 1+int(n))
+	// The length is only a claim until the bytes arrive, so the buffer grows with them instead of all at once.
+	size := 1 + int(n)
+	raw := make([]byte, 5, min(size, firstChunk))
 	copy(raw, head[:])
-	if err := r.rest(raw[5:]); err != nil {
-		return Message{}, err
+	for have := len(raw); have < size; have = len(raw) {
+		step := min(size-have, firstChunk)
+		raw = slices.Grow(raw, step)[:have+step]
+		if err := r.rest(raw[have:]); err != nil {
+			return Message{}, err
+		}
 	}
 	return Message{Type: head[0], Raw: raw}, nil
 }
@@ -160,13 +168,56 @@ func (s *StatementSpotter) IsStatement(m Message) bool {
 	return false
 }
 
+// isCommitSQL compares the whole text, without comments, with the few ways to write a COMMIT. It isn't an SQL parser.
 func isCommitSQL(sql string) bool {
-	sql = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(sql), ";"))
-	switch strings.ToUpper(sql) {
+	sql = strings.ToUpper(strings.Trim(withoutComments(sql), "; \t\r\n"))
+	words := strings.Join(strings.Fields(sql), " ")
+	words = strings.TrimSuffix(words, " AND CHAIN")
+	words = strings.TrimSuffix(words, " AND NO CHAIN")
+	switch words {
 	case "COMMIT", "COMMIT WORK", "COMMIT TRANSACTION", "END", "END WORK", "END TRANSACTION":
 		return true
 	}
 	return false
+}
+
+// withoutComments replaces each comment with a space. It doesn't know about quotes, so it can damage a text like
+// '--'. That's fine here: the quote itself stays, and a COMMIT has no quotes.
+func withoutComments(sql string) string {
+	var out strings.Builder
+	for sql != "" {
+		switch {
+		case strings.HasPrefix(sql, "--"):
+			_, sql, _ = strings.Cut(sql, "\n")
+			out.WriteByte(' ')
+		case strings.HasPrefix(sql, "/*"):
+			sql = afterBlockComment(sql)
+			out.WriteByte(' ')
+		default:
+			out.WriteByte(sql[0])
+			sql = sql[1:]
+		}
+	}
+	return out.String()
+}
+
+// afterBlockComment returns what follows a block comment. In Postgres these can sit inside each other.
+func afterBlockComment(sql string) string {
+	depth := 0
+	for i := 0; i+1 < len(sql); i++ {
+		switch sql[i : i+2] {
+		case "/*":
+			depth++
+			i++
+		case "*/":
+			depth--
+			i++
+			if depth == 0 {
+				return sql[i+1:]
+			}
+		}
+	}
+	return ""
 }
 
 // cutString splits off a zero-terminated string.
