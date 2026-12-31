@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 
 	"github.com/jesthanpham/faultproxy/internal/checker"
 	"github.com/jesthanpham/faultproxy/internal/fault"
@@ -18,6 +19,8 @@ type Result struct {
 	Plan   fault.Plan     `json:"plan"`
 	Fired  []fault.Fired  `json:"fired"` // rules that went off. A rule past the end of the run never does
 	Report checker.Report `json:"report"`
+	// Journal is what the client tried and heard. It has its own file in the run folder.
+	Journal checker.Journal `json:"-"`
 }
 
 // Files saved in every run folder.
@@ -42,7 +45,11 @@ func LoadResult(dir string) (Result, error) {
 	if err != nil {
 		return r, err
 	}
-	return r, json.Unmarshal(b, &r)
+	if err := json.Unmarshal(b, &r); err != nil {
+		return r, err
+	}
+	r.Journal, err = checker.Load(filepath.Join(dir, journalFile))
+	return r, err
 }
 
 // prepare makes the run folder and saves the plan before anything else, so a run that dies can still be replayed.
@@ -68,7 +75,8 @@ func Judge(j checker.Journal, s checker.Snapshot) checker.Report {
 	return r
 }
 
-// Same says whether a replay ended like the original: same rules fired, same verdict, same details.
+// Same says whether a replay ended like the original: same rules fired, same verdict and, with one client,
+// the same transfers hit at the same moments. With several clients the order can shift, so only totals are compared.
 func Same(a, b Result) bool {
 	if len(a.Fired) != len(b.Fired) || !reflect.DeepEqual(a.Report, b.Report) {
 		return false
@@ -78,7 +86,12 @@ func Same(a, b Result) bool {
 			return false
 		}
 	}
-	return true
+	return a.Plan.Clients > 1 || slices.EqualFunc(a.Journal.Attempts, b.Journal.Attempts, sameAttempt)
+}
+
+// sameAttempt leaves out the error text and the account IDs, which can differ between two runs of one plan.
+func sameAttempt(a, b checker.Attempt) bool {
+	return a.Ref == b.Ref && a.Try == b.Try && a.Amount == b.Amount && a.Answer == b.Answer
 }
 
 // withHost points a Postgres address at another host:port.
