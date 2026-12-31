@@ -56,6 +56,18 @@ func prepare(dir string, plan fault.Plan) (*checker.Writer, error) {
 	return checker.Create(filepath.Join(dir, journalFile))
 }
 
+// Judge is the verdict on a run. The checker looks at money only, and a ledger that never answers loses none.
+// But every transfer in these runs is a valid one, so one that never got a clear yes means the ledger didn't do its job.
+func Judge(j checker.Journal, s checker.Snapshot) checker.Report {
+	r := checker.Check(j, s)
+	for _, ref := range j.Unconfirmed() {
+		r.OK = false
+		r.Unconfirmed++
+		r.Problems = append(r.Problems, ref+": never got a clear yes")
+	}
+	return r
+}
+
 // Same says whether a replay ended like the original: same rules fired, same verdict, same details.
 func Same(a, b Result) bool {
 	if len(a.Fired) != len(b.Fired) || !reflect.DeepEqual(a.Report, b.Report) {

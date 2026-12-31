@@ -91,7 +91,7 @@ func RunLedger(ctx context.Context, plan fault.Plan, stack *Stack, dir string) (
 	}
 	snapshot.Opening = opening
 	snapshot.WantTotal = int64(len(accounts)) * ledgerDeposit
-	res.Report = checker.Check(wrote, snapshot)
+	res.Report = Judge(wrote, snapshot)
 	return res, res.save(dir)
 }
 

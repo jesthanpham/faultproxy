@@ -75,6 +75,6 @@ func RunBroken(plan fault.Plan, direct, dir string, logf func(string, ...any)) (
 	if err != nil {
 		return res, err
 	}
-	res.Report = checker.Check(wrote, snapshot)
+	res.Report = Judge(wrote, snapshot)
 	return res, res.save(dir)
 }

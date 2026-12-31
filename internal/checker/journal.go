@@ -82,6 +82,18 @@ func Load(path string) (Journal, error) {
 	}
 }
 
+// Unconfirmed lists the transfers that never got a clear yes, in the order they were tried.
+func (j Journal) Unconfirmed() []string {
+	_, answers, order := j.byTransfer()
+	var refs []string
+	for _, ref := range order {
+		if answers[ref] != Succeeded {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
+}
+
 // byTransfer sums up all tries of each transfer. One clear yes is a yes. It is a no only if every try was refused:
 // after one unclear try, a later refusal doesn't prove the first one did nothing.
 func (j Journal) byTransfer() (map[string]Transfer, map[string]Answer, []string) {

@@ -40,16 +40,18 @@ type Snapshot struct {
 
 // Report is the verdict on one run.
 type Report struct {
-	OK         bool     `json:"ok"`
-	Tried      int      `json:"tried"`      // transfers, not attempts
-	Attempts   int      `json:"attempts"`   // more than Tried when there were retries
-	Told       int      `json:"told"`       // transfers the client was told succeeded
-	Unanswered int      `json:"unanswered"` // transfers that never got a clear answer
-	Stored     int      `json:"stored"`     // transfers found in Postgres at least once
-	Lost       int      `json:"lost"`
-	Duplicated int      `json:"duplicated"`
-	Half       int      `json:"half"`
-	Problems   []string `json:"problems"`
+	OK         bool `json:"ok"`
+	Tried      int  `json:"tried"`      // transfers, not attempts
+	Attempts   int  `json:"attempts"`   // more than Tried when there were retries
+	Told       int  `json:"told"`       // transfers the client was told succeeded
+	Unanswered int  `json:"unanswered"` // transfers that never got a clear answer
+	Stored     int  `json:"stored"`     // transfers found in Postgres at least once
+	Lost       int  `json:"lost"`
+	Duplicated int  `json:"duplicated"`
+	Half       int  `json:"half"`
+	// Unconfirmed is filled in by the harness: transfers that never got a clear yes, refused ones included.
+	Unconfirmed int      `json:"unconfirmed"`
+	Problems    []string `json:"problems"`
 }
 
 // Check compares the client's journal with the database.

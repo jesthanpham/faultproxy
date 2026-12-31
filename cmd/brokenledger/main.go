@@ -11,6 +11,7 @@ import (
 
 	"github.com/jesthanpham/faultproxy/internal/brokenledger"
 	"github.com/jesthanpham/faultproxy/internal/checker"
+	"github.com/jesthanpham/faultproxy/internal/harness"
 )
 
 func main() {
@@ -37,7 +38,7 @@ func main() {
 	check(err)
 	snapshot, err := brokenledger.Snapshot(ctx, *direct, len(brokenledger.Accounts))
 	check(err)
-	report := checker.Check(journal, snapshot)
+	report := harness.Judge(journal, snapshot)
 	for _, a := range journal.Attempts {
 		fmt.Printf("%s try %d: %s\n", a.Ref, a.Try, a.Answer)
 	}
