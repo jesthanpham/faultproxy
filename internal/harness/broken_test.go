@@ -4,12 +4,14 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/jesthanpham/faultproxy/internal/fault"
 )
 
 // These tests need the Postgres from compose.yml: docker compose up -d --wait
+// Without it they are skipped, unless REQUIRE_DB is set. Then a missing Postgres is a failure.
 func labDB(t *testing.T) string {
 	t.Helper()
 	address := os.Getenv("LAB_DB")
@@ -19,7 +21,11 @@ func labDB(t *testing.T) string {
 	u, _ := url.Parse(address)
 	c, err := net.Dial("tcp", u.Host)
 	if err != nil {
-		t.Skip("no Postgres at " + u.Host + ", start it with: docker compose up -d --wait")
+		missing := "no Postgres at " + u.Host + ", start it with: docker compose up -d --wait"
+		if os.Getenv("REQUIRE_DB") != "" {
+			t.Fatal(missing)
+		}
+		t.Skip(missing)
 	}
 	c.Close()
 	return address
@@ -70,5 +76,20 @@ func TestReplayOfASavedPlanEndsTheSame(t *testing.T) {
 	}
 	if !Same(first, second) {
 		t.Errorf("first  %+v\nsecond %+v", first, second)
+	}
+}
+
+// Runs this test program again with a dead address, to see that REQUIRE_DB turns the skip into a failure.
+func TestRequireDBTurnsTheSkipIntoAFailure(t *testing.T) {
+	for _, c := range []struct {
+		require string
+		wantOK  bool
+	}{{"", true}, {"1", false}} {
+		cmd := exec.Command(os.Args[0], "-test.run=TestReplayOfASavedPlanEndsTheSame")
+		cmd.Env = append(os.Environ(), "LAB_DB=postgres://lab@127.0.0.1:1/lab", "REQUIRE_DB="+c.require)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != c.wantOK {
+			t.Errorf("REQUIRE_DB=%q: %v\n%s", c.require, err, out)
+		}
 	}
 }

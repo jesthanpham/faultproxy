@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 go build -o bin/faultproxy ./cmd/faultproxy
 docker compose up -d --wait
+REQUIRE_DB=1 go test -race -count=1 ./...
 bin/faultproxy matrix | tee results/matrix.txt
 bin/faultproxy ledger -sabotage -runs 20 -summary results/ledger-sabotage.json
 bin/faultproxy ledger -runs 300 -replays 50 -summary results/ledger-1-client.json
