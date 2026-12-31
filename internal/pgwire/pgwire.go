@@ -134,6 +134,32 @@ func (c *CommitSpotter) IsCommit(m Message) bool {
 	return false
 }
 
+// StatementSpotter watches what the server sends on one connection and says when a statement that counts as work
+// has finished. Work means anything inside a transaction, except the commands that open and close it.
+// A write outside BEGIN and COMMIT counts too: Postgres treats it as a transaction of its own.
+type StatementSpotter struct{ inTransaction bool }
+
+func (s *StatementSpotter) IsStatement(m Message) bool {
+	switch m.Type {
+	case 'Z': // the status byte: I means idle, T in a transaction, E in a failed one
+		s.inTransaction = len(m.Body()) > 0 && m.Body()[0] != 'I'
+	case 'C':
+		word, _, _ := strings.Cut(CommandTag(m), " ")
+		switch word {
+		case "BEGIN", "START":
+			s.inTransaction = true
+			return false
+		case "COMMIT", "ROLLBACK":
+			s.inTransaction = false
+			return false
+		case "INSERT", "UPDATE", "DELETE", "MERGE":
+			return true
+		}
+		return s.inTransaction
+	}
+	return false
+}
+
 func isCommitSQL(sql string) bool {
 	sql = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(sql), ";"))
 	switch strings.ToUpper(sql) {

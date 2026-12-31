@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jesthanpham/faultproxy/internal/fault"
+	"github.com/jesthanpham/faultproxy/internal/pgwire"
 )
 
 func recorded(t *testing.T, name string) []byte {
@@ -160,4 +161,98 @@ func TestLostCommitReplyNeverReachesTheClient(t *testing.T) {
 	if len(in.Fired()) != 1 {
 		t.Error("the rule should be recorded as fired")
 	}
+}
+
+// serveScript is a fake Postgres that sends one canned reply per client message group (ended by Sync or Query)
+// and reports every byte it received.
+func serveScript(t *testing.T, replies ...string) (string, chan string) {
+	got := make(chan string, 1)
+	return fakePostgres(t, func(c net.Conn) {
+		io.ReadFull(c, make([]byte, len(plainStartup)))
+		var all []byte
+		r := pgwire.NewReader(c)
+		for {
+			m, err := r.Next()
+			if err != nil {
+				got <- string(all)
+				c.Close()
+				return
+			}
+			all = append(all, m.Raw...)
+			if (m.Type == 'S' || m.Type == 'Q') && len(replies) > 0 {
+				c.Write([]byte(replies[0]))
+				replies = replies[1:]
+			}
+		}
+	}), got
+}
+
+func TestLostCommitRequestNeverReachesPostgres(t *testing.T) {
+	addr, got := serveScript(t, message('C', "INSERT 0 1\x00")+message('Z', "T"))
+	p := startProxy(t, addr)
+	p.Arm(fault.New([]fault.Rule{{Fault: fault.LostCommitRequest, N: 1}}))
+	c := dial(t, p)
+	insert := message('Q', "INSERT\x00")
+	c.Write([]byte(string(plainStartup) + insert))
+	io.ReadFull(c, make([]byte, 22))
+	c.Write([]byte(message('Q', "COMMIT\x00")))
+	if rest, _ := io.ReadAll(c); len(rest) > 0 {
+		t.Errorf("client got %q after its COMMIT", rest)
+	}
+	if g := <-got; g != insert {
+		t.Errorf("Postgres got %q, want only the insert", g)
+	}
+}
+
+func TestResetComesAfterTheNthStatementIsAnswered(t *testing.T) {
+	one := message('C', "BEGIN\x00") + message('Z', "T") + message('C', "INSERT 0 1\x00") + message('Z', "T")
+	two := message('C', "UPDATE 1\x00") + message('Z', "T")
+	addr, _ := serveScript(t, one, two, two)
+	p := startProxy(t, addr)
+	p.Arm(fault.New([]fault.Rule{{Fault: fault.ResetMidTransaction, N: 2}}))
+	c := dial(t, p)
+	c.Write([]byte(string(plainStartup) + message('Q', "a\x00") + message('Q', "b\x00") + message('Q', "c\x00")))
+	if got, _ := io.ReadAll(c); string(got) != one+two {
+		t.Errorf("client got %q, want everything up to statement 2", got)
+	}
+}
+
+func TestLateReplyArrivesLate(t *testing.T) {
+	commit := message('C', "COMMIT\x00") + message('Z', "I")
+	addr, _ := serveScript(t, commit)
+	p := startProxy(t, addr)
+	in := fault.New([]fault.Rule{{Fault: fault.LateReply, N: 1, HoldMS: 300}})
+	p.Arm(in)
+	c := dial(t, p)
+	start := time.Now()
+	c.Write([]byte(string(plainStartup) + message('Q', "COMMIT\x00")))
+	got := make([]byte, len(commit))
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != commit {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if d := time.Since(start); d < 300*time.Millisecond {
+		t.Errorf("arrived after %v", d)
+	}
+	if in.Fired()[0].GaveUp {
+		t.Error("this client waited")
+	}
+}
+
+func TestLateReplyNotesAClientThatGaveUp(t *testing.T) {
+	addr, _ := serveScript(t, message('C', "COMMIT\x00")+message('Z', "I"))
+	p := startProxy(t, addr)
+	in := fault.New([]fault.Rule{{Fault: fault.LateReply, N: 1, HoldMS: 60_000}})
+	p.Arm(in)
+	c := dial(t, p)
+	c.Write([]byte(string(plainStartup) + message('Q', "COMMIT\x00")))
+	for start := time.Now(); len(in.Fired()) == 0 && time.Since(start) < 5*time.Second; {
+		time.Sleep(time.Millisecond)
+	}
+	c.Close()
+	for start := time.Now(); time.Since(start) < 5*time.Second; time.Sleep(time.Millisecond) {
+		if in.Fired()[0].GaveUp {
+			return
+		}
+	}
+	t.Error("the client hung up during the hold and nobody noticed")
 }

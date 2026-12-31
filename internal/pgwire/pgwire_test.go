@@ -192,3 +192,27 @@ func TestCommitSpellings(t *testing.T) {
 		}
 	}
 }
+
+func TestCountsWorkInsideTransactions(t *testing.T) {
+	// Counted by hand from the recording: 6, 2 and 11 statements in three transactions.
+	// Not counted: BEGIN, COMMIT, and the SET that pgjdbc sends between two transactions.
+	var s StatementSpotter
+	n := 0
+	for _, m := range readAll(t, NewReader(bytes.NewReader(recorded(t, "pgjdbc.server")))) {
+		if s.IsStatement(m) {
+			n++
+		}
+	}
+	if n != 19 {
+		t.Errorf("counted %d statements, want 19", n)
+	}
+}
+
+func TestStatementsOutsideATransaction(t *testing.T) {
+	var s StatementSpotter
+	for tag, want := range map[string]bool{"SHOW": false, "SET": false, "SELECT 1": false, "INSERT 0 1": true, "UPDATE 1": true, "DELETE 0": true} {
+		if got := s.IsStatement(msg('C', tag+"\x00")); got != want {
+			t.Errorf("%s alone: got %v, want %v", tag, got, want)
+		}
+	}
+}

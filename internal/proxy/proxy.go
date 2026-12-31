@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/jesthanpham/faultproxy/internal/fault"
 	"github.com/jesthanpham/faultproxy/internal/pgwire"
@@ -193,12 +194,19 @@ func (s *session) login() bool {
 
 func (s *session) clientToServer() {
 	out := bufio.NewWriter(s.server)
+	var commits pgwire.CommitSpotter // watches from the start, because a name given early can be used much later
 	for {
 		m, err := s.fromClient.Next()
 		if err != nil {
 			return
 		}
 		s.log("-> %s", describe(clientNames, m))
+		if commits.IsCommit(m) {
+			if rule, hit := s.p.injector().Saw(fault.CommitRequest, s.id); hit {
+				s.log("** %s on COMMIT %d: not sent, closing", rule.Fault, rule.N)
+				return
+			}
+		}
 		if !forward(out, m, s.fromClient) {
 			return
 		}
@@ -207,6 +215,8 @@ func (s *session) clientToServer() {
 
 func (s *session) serverToClient() {
 	in, out := pgwire.NewReader(s.server), bufio.NewWriter(s.client)
+	var statements pgwire.StatementSpotter
+	reset := false
 	for {
 		m, err := in.Next()
 		if err != nil {
@@ -214,14 +224,38 @@ func (s *session) serverToClient() {
 			return
 		}
 		s.log("<- %s", describe(serverNames, m))
+
 		if m.Type == 'C' && pgwire.CommandTag(m) == "COMMIT" {
-			if rule, hit := s.p.injector().Saw(fault.CommitReply, s.id); hit {
-				s.log("** %s on COMMIT %d: reply dropped, closing", rule.Fault, rule.N)
-				out.Flush()
-				return
+			faults := s.p.injector()
+			if rule, hit := faults.Saw(fault.CommitReply, s.id); hit {
+				out.Flush() // what came before the COMMIT reply is not part of the fault
+				if rule.Fault == fault.LostCommitReply {
+					s.log("** %s on COMMIT %d: reply dropped, closing", rule.Fault, rule.N)
+					return
+				}
+				s.log("** %s on COMMIT %d: holding the reply for %d ms", rule.Fault, rule.N, rule.HoldMS)
+				select {
+				case <-time.After(time.Duration(rule.HoldMS) * time.Millisecond):
+				case <-s.done:
+					s.log("** the client gave up before the reply was sent")
+					faults.ClientGaveUp(rule)
+					return
+				}
 			}
 		}
+		if statements.IsStatement(m) {
+			if rule, hit := s.p.injector().Saw(fault.Statement, s.id); hit {
+				s.log("** %s after statement %d: closing once it is answered", rule.Fault, rule.N)
+				reset = true
+			}
+		}
+
 		if !forward(out, m, in) {
+			return
+		}
+		// ReadyForQuery ends the answer. Only then is the statement truly done, also outside a transaction.
+		if reset && m.Type == 'Z' {
+			out.Flush()
 			return
 		}
 	}

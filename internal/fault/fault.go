@@ -10,7 +10,16 @@ type Kind string
 const (
 	// LostCommitReply lets the COMMIT happen, drops the reply and closes the connection.
 	LostCommitReply Kind = "lost_commit_reply"
+	// LostCommitRequest closes the connection before the COMMIT reaches Postgres.
+	LostCommitRequest Kind = "lost_commit_request"
+	// ResetMidTransaction closes the connection after the Nth statement was done and answered.
+	ResetMidTransaction Kind = "reset_mid_transaction"
+	// LateReply holds the COMMIT reply for a while, then sends it.
+	LateReply Kind = "late_reply"
 )
+
+// Kinds lists all four.
+var Kinds = []Kind{LostCommitReply, LostCommitRequest, ResetMidTransaction, LateReply}
 
 // Event is something the proxy can see happen and count.
 type Event string
@@ -18,11 +27,18 @@ type Event string
 const (
 	// CommitReply is Postgres answering CommandComplete with the tag COMMIT: the commit really happened.
 	CommitReply Event = "commit_reply"
+	// CommitRequest is a client asking Postgres to run a COMMIT.
+	CommitRequest Event = "commit_request"
+	// Statement is Postgres finishing a statement inside a transaction.
+	Statement Event = "statement"
 )
 
 // each fault is triggered by its own kind of event
 var trigger = map[Kind]Event{
-	LostCommitReply: CommitReply,
+	LostCommitReply:     CommitReply,
+	LostCommitRequest:   CommitRequest,
+	ResetMidTransaction: Statement,
+	LateReply:           CommitReply,
 }
 
 // Rule says: when event number N happens, do Fault. It fires once.
@@ -32,12 +48,16 @@ type Rule struct {
 	// Conn limits counting to one connection, numbered in the order they reached the proxy.
 	// Zero counts across all connections, which is what an app with a connection pool needs.
 	Conn int `json:"conn,omitempty"`
+	// HoldMS is how long LateReply holds the reply, in milliseconds.
+	HoldMS int `json:"hold_ms,omitempty"`
 }
 
 // Fired records a rule that went off, and on which connection.
 type Fired struct {
 	Rule Rule `json:"rule"`
 	Conn int  `json:"conn"`
+	// GaveUp is set for LateReply when the client hung up before the reply was sent.
+	GaveUp bool `json:"gave_up,omitempty"`
 }
 
 // Injector counts events for one run.
@@ -68,10 +88,21 @@ func (in *Injector) Saw(e Event, conn int) (Rule, bool) {
 		in.seen[i]++
 		if in.seen[i] == r.N && !found {
 			hit, found = r, true
-			in.fired = append(in.fired, Fired{r, conn})
+			in.fired = append(in.fired, Fired{Rule: r, Conn: conn})
 		}
 	}
 	return hit, found
+}
+
+// ClientGaveUp notes that the client hung up while this rule was holding its reply.
+func (in *Injector) ClientGaveUp(r Rule) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	for i := range in.fired {
+		if in.fired[i].Rule == r {
+			in.fired[i].GaveUp = true
+		}
+	}
 }
 
 // Fired lists the rules that went off, in order.
