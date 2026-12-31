@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -63,7 +65,8 @@ func runCommand(args []string) error {
 func replayCommand(args []string) error {
 	f := flag.NewFlagSet("replay", flag.ExitOnError)
 	db := f.String("db", labDB, "Postgres itself, not the proxy")
-	verbose := f.Bool("v", false, "log every message")
+	ledgerDir := f.String("ledger", "../payments-ledger", "the real ledger's folder, for a plan that was made for it")
+	verbose := f.Bool("v", false, "log every message of a broken ledger run")
 	f.Parse(args)
 	if f.NArg() != 1 {
 		return errors.New("usage: faultproxy replay [flags] <run folder>")
@@ -77,7 +80,18 @@ func replayCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	after, err := harness.RunBroken(plan, *db, dir+"-replay", logger(*verbose))
+	var after harness.Result
+	if plan.Target == "ledger" {
+		var stack *harness.Stack
+		stack, err = harness.StartStack(context.Background(), *ledgerDir, "ledger.override.yml")
+		if err != nil {
+			return err
+		}
+		defer stack.Stop()
+		after, err = harness.RunLedger(context.Background(), plan, stack, dir+"-replay")
+	} else {
+		after, err = harness.RunBroken(plan, *db, dir+"-replay", logger(*verbose))
+	}
 	if err != nil {
 		return err
 	}
@@ -158,7 +172,7 @@ func matrixCommand(args []string) error {
 }
 
 func print(w io.Writer, r harness.Result) {
-	fmt.Fprintf(w, "seed %d, bug: %s, %d payments\n", r.Plan.Seed, r.Plan.Bug, r.Plan.Transfers)
+	fmt.Fprintf(w, "seed %d, %s ledger, bug: %s, %d payments\n", r.Plan.Seed, r.Plan.Target, cmp.Or(r.Plan.Bug, "none"), r.Plan.Transfers)
 	for _, rule := range r.Plan.Rules {
 		state := "never came up"
 		for _, f := range r.Fired {

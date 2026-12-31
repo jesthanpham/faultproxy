@@ -17,6 +17,7 @@ const usage = `usage: faultproxy <command> [flags]
   proxy    run the proxy by hand and point any Postgres client at it
   run      one seeded run against the broken ledger, then check
   replay   run a saved plan again and compare the outcome
+  ledger   many seeded runs against the real ledger, stops at the first failure
   matrix   every fault against every bug, over many seeds
 
 "faultproxy <command> -h" lists the flags of a command.
@@ -30,6 +31,7 @@ func main() {
 	}
 	commands := map[string]func([]string) error{
 		"proxy": proxyCommand, "run": runCommand, "replay": replayCommand, "matrix": matrixCommand,
+		"ledger": ledgerCommand,
 	}
 	run, ok := commands[os.Args[1]]
 	if !ok {
