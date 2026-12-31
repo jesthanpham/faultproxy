@@ -131,6 +131,10 @@ func matrixCommand(args []string) error {
 				if err != nil {
 					return err
 				}
+				if r.Report.Unconfirmed > 0 { // a ledger that doesn't answer is not a caught bug
+					print(os.Stdout, r)
+					return fmt.Errorf("a payment never got a clear yes, saved in %s", dir)
+				}
 				again, err := harness.RunBroken(plan, *db, dir+"-replay", nil)
 				if err != nil {
 					return err
@@ -138,6 +142,7 @@ func matrixCommand(args []string) error {
 				replays++
 				if !harness.Same(r, again) {
 					different++
+					fmt.Fprintf(os.Stderr, "\nthe replay of seed %d ended differently, saved in %s\n", seed, dir+"-replay")
 				}
 				if len(r.Fired) > 0 {
 					fired++

@@ -80,35 +80,18 @@ func ledgerCommand(args []string) error {
 		s.LedgerCommit = strings.TrimSpace(string(b))
 	}
 	start := time.Now()
-	for i := range *runs {
+	b := batch{runs: *runs, first: *first, replays: *replays, transfers: *transfers, clients: *clients, rules: *rules, bug: bug, out: *out}
+	keep, err = b.run(&s, func(plan fault.Plan, folder string) (harness.Result, error) {
 		if ctx.Err() != nil {
-			return errors.New("interrupted")
+			return harness.Result{}, errors.New("interrupted")
 		}
-		plan := harness.LedgerPlan(*first+uint64(i), *transfers, *clients, *rules, bug)
-		folder := filepath.Join(*out, fmt.Sprintf("seed-%d", plan.Seed))
-		r, err := harness.RunLedger(ctx, plan, stack, folder)
-		if err != nil {
-			return fmt.Errorf("seed %d: %w", plan.Seed, err)
-		}
-		s.add(r)
-		if !r.Report.OK && !*sabotage {
-			keep = true
-			print(os.Stdout, r)
-			return fmt.Errorf("the real ledger failed seed %d, saved in %s. Its containers are still up so you can look inside", plan.Seed, folder)
-		}
-		if i < *replays {
-			again, err := harness.RunLedger(ctx, plan, stack, folder+"-replay")
-			if err != nil {
-				return fmt.Errorf("replay of seed %d: %w", plan.Seed, err)
-			}
-			s.Replayed++
-			if harness.Same(r, again) {
-				s.ReplayedSame++
-			}
-		}
-		if (i+1)%25 == 0 {
-			fmt.Printf("%d runs, %d passed, %.0f s\n", s.Runs, s.Passed, time.Since(start).Seconds())
-		}
+		return harness.RunLedger(ctx, plan, stack, folder)
+	})
+	if keep {
+		fmt.Println("the ledger's containers are still up so you can look inside")
+	}
+	if err != nil {
+		return err
 	}
 	s.Seconds = int(time.Since(start).Seconds())
 	s.print()
@@ -121,10 +104,59 @@ func ledgerCommand(args []string) error {
 			return err
 		}
 	}
-	if *sabotage && s.Passed == s.Runs {
-		return errors.New("the client was sabotaged and nothing was caught, so these runs prove nothing")
-	}
 	return nil
+}
+
+// batch is a list of seeds to run one after another.
+type batch struct {
+	runs, replays, transfers, clients, rules int
+	first                                    uint64
+	bug, out                                 string
+}
+
+// run does every seed and stops at the first one that ends badly. keep says a failed ledger is worth looking into.
+func (b batch) run(s *summary, do func(fault.Plan, string) (harness.Result, error)) (keep bool, err error) {
+	start := time.Now()
+	for i := range b.runs {
+		plan := harness.LedgerPlan(b.first+uint64(i), b.transfers, b.clients, b.rules, b.bug)
+		folder := filepath.Join(b.out, fmt.Sprintf("seed-%d", plan.Seed))
+		r, err := do(plan, folder)
+		if err != nil {
+			return false, fmt.Errorf("seed %d: %w", plan.Seed, err)
+		}
+		s.add(r)
+		if !r.Report.OK && b.bug == "" {
+			print(os.Stdout, r)
+			return true, fmt.Errorf("the real ledger failed seed %d, saved in %s", plan.Seed, folder)
+		}
+		if r.Report.Unconfirmed > 0 { // sabotage should cause double payments. This is something else
+			print(os.Stdout, r)
+			return true, fmt.Errorf("seed %d: a transfer never got a clear yes, saved in %s", plan.Seed, folder)
+		}
+		if i < b.replays {
+			again, err := do(plan, folder+"-replay")
+			if err != nil {
+				return false, fmt.Errorf("replay of seed %d: %w", plan.Seed, err)
+			}
+			s.Replayed++
+			if !again.Report.OK && b.bug == "" {
+				print(os.Stdout, again)
+				return true, fmt.Errorf("the real ledger failed the replay of seed %d, saved in %s", plan.Seed, folder+"-replay")
+			}
+			if !harness.Same(r, again) {
+				print(os.Stdout, again)
+				return false, fmt.Errorf("the replay of seed %d ended differently, saved in %s", plan.Seed, folder+"-replay")
+			}
+			s.ReplayedSame++
+		}
+		if (i+1)%25 == 0 {
+			fmt.Printf("%d runs, %d passed, %.0f s\n", s.Runs, s.Passed, time.Since(start).Seconds())
+		}
+	}
+	if b.bug != "" && s.Passed == s.Runs {
+		return false, errors.New("the client was sabotaged and nothing was caught, so these runs prove nothing")
+	}
+	return false, nil
 }
 
 func (s *summary) add(r harness.Result) {
