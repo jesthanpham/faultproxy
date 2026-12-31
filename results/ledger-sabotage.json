@@ -1,0 +1,25 @@
+{
+  "command": "faultproxy ledger -sabotage -runs 20 -summary results/ledger-sabotage.json",
+  "date": "2026-12-31",
+  "ledger_commit": "3199ecd",
+  "runs": 20,
+  "passed": 2,
+  "transfers": 200,
+  "tries": 260,
+  "told_yes": 200,
+  "never_got_a_clear_answer": 0,
+  "lost": 0,
+  "duplicated": 27,
+  "half_stored": 0,
+  "faults_planned": 60,
+  "faults_happened": {
+    "late_reply": 13,
+    "lost_commit_reply": 17,
+    "lost_commit_request": 15,
+    "reset_mid_transaction": 15
+  },
+  "late_replies_where_the_app_gave_up_first": 13,
+  "runs_replayed": 0,
+  "replays_that_ended_the_same": 0,
+  "seconds": 32
+}

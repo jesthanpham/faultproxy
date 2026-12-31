@@ -158,7 +158,7 @@ func (s *summary) print() {
 	fmt.Printf("lost                     %d\n", s.Lost)
 	fmt.Printf("duplicated               %d\n", s.Duplicated)
 	fmt.Printf("half stored              %d\n", s.HalfStored)
-	fmt.Printf("never got a clear answer  %d\n", s.Unanswered)
+	fmt.Printf("never got a clear answer %d\n", s.Unanswered)
 	fmt.Printf("faults that happened     %d of %d planned\n", total, s.Planned)
 	for _, k := range fault.Kinds {
 		fmt.Printf("  %-22s%d\n", k, s.Happened[k])

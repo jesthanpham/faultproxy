@@ -1,0 +1,25 @@
+{
+  "command": "faultproxy ledger -runs 300 -replays 50 -summary results/ledger-1-client.json",
+  "date": "2026-12-31",
+  "ledger_commit": "3199ecd",
+  "runs": 300,
+  "passed": 300,
+  "transfers": 3000,
+  "tries": 3900,
+  "told_yes": 3000,
+  "never_got_a_clear_answer": 0,
+  "lost": 0,
+  "duplicated": 0,
+  "half_stored": 0,
+  "faults_planned": 900,
+  "faults_happened": {
+    "late_reply": 220,
+    "lost_commit_reply": 214,
+    "lost_commit_request": 235,
+    "reset_mid_transaction": 231
+  },
+  "late_replies_where_the_app_gave_up_first": 220,
+  "runs_replayed": 50,
+  "replays_that_ended_the_same": 50,
+  "seconds": 606
+}

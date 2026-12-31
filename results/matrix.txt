@@ -1,0 +1,9 @@
+fault \ bug             none                  no-key                no-tx                 ignore-commit-error   
+lost_commit_reply       caught 0 of 10        caught 10 of 10       fault can't happen    caught 0 of 10        
+lost_commit_request     caught 0 of 10        caught 0 of 10        fault can't happen    caught 10 of 10       
+reset_mid_transaction   caught 0 of 10        caught 0 of 10        caught 7 of 10        caught 3 of 10        
+late_reply              caught 0 of 10        caught 10 of 10       fault can't happen    caught 0 of 10        
+
+faults that exposed at least one bug: 4 of 4
+false alarms with no bug switched on: 0
+replays that ended the same: 160 of 160
