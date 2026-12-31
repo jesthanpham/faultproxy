@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 
+	"github.com/jesthanpham/faultproxy/internal/fault"
 	"github.com/jesthanpham/faultproxy/internal/proxy"
 )
 
@@ -40,6 +41,7 @@ func proxyCommand(args []string) error {
 	f := flag.NewFlagSet("proxy", flag.ExitOnError)
 	listen := f.String("listen", "127.0.0.1:6543", "where clients connect")
 	upstream := f.String("upstream", "127.0.0.1:5544", "where Postgres is")
+	lose := f.Int("lose-commit-reply", 0, "let COMMIT number N happen, then drop its reply and close the connection")
 	quiet := f.Bool("quiet", false, "don't log every message")
 	f.Parse(args)
 
@@ -52,6 +54,9 @@ func proxyCommand(args []string) error {
 		return err
 	}
 	defer p.Close()
+	if *lose > 0 {
+		p.Arm(fault.New([]fault.Rule{{Fault: fault.LostCommitReply, N: *lose}}))
+	}
 	log.Printf("listening on %s, forwarding to %s", p.Addr(), *upstream)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)

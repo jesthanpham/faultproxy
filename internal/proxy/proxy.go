@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 
+	"github.com/jesthanpham/faultproxy/internal/fault"
 	"github.com/jesthanpham/faultproxy/internal/pgwire"
 )
 
@@ -21,6 +22,7 @@ type Proxy struct {
 	open   map[*session]bool
 	closed bool
 	lastID int
+	faults *fault.Injector
 	wg     sync.WaitGroup
 }
 
@@ -51,6 +53,19 @@ func (p *Proxy) Close() {
 	}
 	p.mu.Unlock()
 	p.wg.Wait()
+}
+
+// Arm starts counting events and applying rules. Arm(nil) goes back to plain forwarding.
+func (p *Proxy) Arm(in *fault.Injector) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.faults = in
+}
+
+func (p *Proxy) injector() *fault.Injector {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.faults
 }
 
 func (p *Proxy) accept() {
@@ -199,6 +214,13 @@ func (s *session) serverToClient() {
 			return
 		}
 		s.log("<- %s", describe(serverNames, m))
+		if m.Type == 'C' && pgwire.CommandTag(m) == "COMMIT" {
+			if rule, hit := s.p.injector().Saw(fault.CommitReply, s.id); hit {
+				s.log("** %s on COMMIT %d: reply dropped, closing", rule.Fault, rule.N)
+				out.Flush()
+				return
+			}
+		}
 		if !forward(out, m, in) {
 			return
 		}

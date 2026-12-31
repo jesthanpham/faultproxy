@@ -7,6 +7,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/jesthanpham/faultproxy/internal/fault"
 )
 
 func recorded(t *testing.T, name string) []byte {
@@ -128,5 +130,34 @@ func TestClientHangingUpClosesTheUpstreamConnection(t *testing.T) {
 	case <-closed:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Postgres still thinks the client is there")
+	}
+}
+
+// message builds a server message. Bodies here are short, so one length byte is enough.
+func message(kind byte, body string) string {
+	return string([]byte{kind, 0, 0, 0, byte(len(body) + 4)}) + body
+}
+
+var plainStartup = []byte{0, 0, 0, 8, 0, 3, 0, 0}
+
+func TestLostCommitReplyNeverReachesTheClient(t *testing.T) {
+	begin, insert := message('C', "BEGIN\x00")+message('Z', "T"), message('C', "INSERT 0 1\x00")+message('Z', "T")
+	commit := message('C', "COMMIT\x00") + message('Z', "I")
+	addr := fakePostgres(t, func(c net.Conn) {
+		io.ReadFull(c, make([]byte, len(plainStartup)))
+		c.Write([]byte(begin + commit + begin + insert + commit + begin))
+		io.ReadAll(c)
+	})
+	p := startProxy(t, addr)
+	in := fault.New([]fault.Rule{{Fault: fault.LostCommitReply, N: 2}})
+	p.Arm(in)
+	c := dial(t, p)
+	c.Write(plainStartup)
+	got, _ := io.ReadAll(c)
+	if want := begin + commit + begin + insert; string(got) != want {
+		t.Errorf("client got %q\nwant %q", got, want)
+	}
+	if len(in.Fired()) != 1 {
+		t.Error("the rule should be recorded as fired")
 	}
 }
