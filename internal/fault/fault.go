@@ -57,7 +57,7 @@ type Rule struct {
 type Fired struct {
 	Rule Rule `json:"rule"`
 	Conn int  `json:"conn"`
-	// GaveUp is set for LateReply when the client hung up before the reply was sent.
+	// GaveUp is set for LateReply when the client said goodbye or hung up before the reply was sent.
 	GaveUp bool `json:"gave_up,omitempty"`
 }
 

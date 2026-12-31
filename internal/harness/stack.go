@@ -21,16 +21,19 @@ const (
 
 // Stack is the real ledger (app and Postgres in Docker) with this proxy in between.
 type Stack struct {
-	Proxy *proxy.Proxy
-	files []string
+	Proxy    *proxy.Proxy
+	AppURL   string // the ledger's HTTP address
+	DirectDB string // its Postgres, not through the proxy
+	files    []string
 }
-
-func (s *Stack) AppURL() string   { return "http://127.0.0.1:" + appPort }
-func (s *Stack) DirectDB() string { return "postgres://ledger:ledger@127.0.0.1:" + dbPort + "/ledger" }
 
 // StartStack starts the proxy and then the ledger from ledgerDir, which is only read.
 func StartStack(ctx context.Context, ledgerDir, override string) (*Stack, error) {
-	s := &Stack{files: []string{"-f", filepath.Join(ledgerDir, "docker-compose.yml"), "-f", override}}
+	s := &Stack{
+		AppURL:   "http://127.0.0.1:" + appPort,
+		DirectDB: "postgres://ledger:ledger@127.0.0.1:" + dbPort + "/ledger",
+		files:    []string{"-f", filepath.Join(ledgerDir, "docker-compose.yml"), "-f", override},
+	}
 	if err := s.compose(ctx, "down", "-v", "--remove-orphans"); err != nil { // leftovers from a stopped run
 		return nil, err
 	}
@@ -45,7 +48,7 @@ func StartStack(ctx context.Context, ledgerDir, override string) (*Stack, error)
 		return nil, err
 	}
 	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(500 * time.Millisecond) {
-		resp, err := http.Get(s.AppURL() + "/actuator/health")
+		resp, err := http.Get(s.AppURL + "/actuator/health")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == 200 {

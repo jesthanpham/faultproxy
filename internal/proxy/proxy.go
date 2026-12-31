@@ -85,7 +85,7 @@ func (p *Proxy) accept() {
 			return
 		}
 		p.lastID++
-		s := &session{p: p, id: p.lastID, client: c, fromClient: pgwire.NewReader(c), done: make(chan struct{}), left: make(chan struct{})}
+		s := newSession(p, p.lastID, c)
 		p.open[s] = true
 		p.wg.Add(1)
 		p.mu.Unlock()
@@ -114,6 +114,10 @@ type session struct {
 
 	left chan struct{} // closed when the client says goodbye or hangs up, not when the proxy does
 	cut  atomic.Bool   // set by a reset: nothing more goes to Postgres
+}
+
+func newSession(p *Proxy, id int, client net.Conn) *session {
+	return &session{p: p, id: id, client: client, fromClient: pgwire.NewReader(client), done: make(chan struct{}), left: make(chan struct{})}
 }
 
 func (s *session) log(format string, args ...any) {
@@ -204,8 +208,8 @@ func (s *session) clientToServer() {
 	for {
 		m, err := s.fromClient.Next()
 		if err != nil {
-			// net.ErrClosed means the proxy closed this connection itself. Anything else is the client leaving.
-			if !saidGoodbye && !errors.Is(err, net.ErrClosed) {
+			// With net.ErrClosed or a malformed message it is the proxy that ends this. Anything else is the client leaving.
+			if !saidGoodbye && !errors.Is(err, net.ErrClosed) && !errors.Is(err, pgwire.ErrMalformed) {
 				close(s.left)
 			}
 			return

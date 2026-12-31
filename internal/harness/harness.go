@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/jesthanpham/faultproxy/internal/checker"
 	"github.com/jesthanpham/faultproxy/internal/fault"
@@ -76,17 +78,43 @@ func Judge(j checker.Journal, s checker.Snapshot) checker.Report {
 }
 
 // Same says whether a replay ended like the original: same rules fired, same verdict and, with one client,
-// the same transfers hit at the same moments. With several clients the order can shift, so only totals are compared.
+// the same transfers hit at the same moments. With several clients the order can shift, so there it is not compared.
 func Same(a, b Result) bool {
-	if len(a.Fired) != len(b.Fired) || !reflect.DeepEqual(a.Report, b.Report) {
+	a.Report.Problems, b.Report.Problems = withoutIDs(a.Report.Problems), withoutIDs(b.Report.Problems)
+	if !reflect.DeepEqual(a.Report, b.Report) {
 		return false
 	}
-	for i := range a.Fired { // the connection number may differ, the rule may not
-		if a.Fired[i].Rule != b.Fired[i].Rule {
-			return false
-		}
+	if a.Plan.Clients > 1 {
+		return slices.Equal(sortedRules(a), sortedRules(b))
 	}
-	return a.Plan.Clients > 1 || slices.EqualFunc(a.Journal.Attempts, b.Journal.Attempts, sameAttempt)
+	return slices.Equal(firedRules(a), firedRules(b)) && slices.EqualFunc(a.Journal.Attempts, b.Journal.Attempts, sameAttempt)
+}
+
+// firedRules lists what went off, in order. The connection number is left out, because it may differ.
+func firedRules(r Result) []fault.Rule {
+	var rules []fault.Rule
+	for _, f := range r.Fired {
+		rules = append(rules, f.Rule)
+	}
+	return rules
+}
+
+func sortedRules(r Result) []fault.Rule {
+	rules := firedRules(r)
+	slices.SortFunc(rules, func(a, b fault.Rule) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	return rules
+}
+
+// The real ledger gives every account and transfer a random ID, which is new in each run.
+var randomID = regexp.MustCompile(`[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
+
+func withoutIDs(problems []string) []string {
+	out := make([]string, len(problems))
+	for i, p := range problems {
+		out[i] = randomID.ReplaceAllString(p, "<id>")
+	}
+	slices.Sort(out) // they were in the order of the IDs
+	return out
 }
 
 // sameAttempt leaves out the error text and the account IDs, which can differ between two runs of one plan.

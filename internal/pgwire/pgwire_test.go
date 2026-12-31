@@ -186,7 +186,7 @@ func TestReplacedStatementIsNoLongerACommit(t *testing.T) {
 func TestCommitSpellings(t *testing.T) {
 	for sql, want := range map[string]bool{
 		"COMMIT": true, "commit;": true, " Commit ; ": true, "END": true, "COMMIT WORK": true, "commit transaction": true,
-		"/* c */ COMMIT": true, "-- c\nCOMMIT": true, "/* a /* nested */ b */ COMMIT": true, "COMMIT -- c": true, "COMMIT /* c */;": true,
+		"/* c */ COMMIT": true, "-- c\nCOMMIT": true, "/* a /* nested */ b */ COMMIT": true, "COMMIT -- c": true, "-- c\rCOMMIT": true, "COMMIT;\f": true, "COMMIT /* c */;": true,
 		"COMMIT AND CHAIN": true, "COMMIT AND NO CHAIN": true, "commit work and  chain;": true, "END TRANSACTION AND NO CHAIN": true,
 		"-- COMMIT": false, "/* COMMIT */": false, "/* COMMIT": false, "/* c */ SELECT 1": false, "SELECT '/*' COMMIT": false,
 		"/* c */ COMMIT PREPARED 'x'": false, "COMMIT AND": false, "INSERT INTO t VALUES (1); COMMIT": false,

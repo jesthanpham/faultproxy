@@ -121,7 +121,7 @@ func matrixCommand(args []string) error {
 	detected, falseAlarms, replays, different := 0, 0, 0, 0
 	for _, kind := range fault.Kinds {
 		fmt.Printf("%-24s", kind)
-		caught := false
+		exposed := false
 		for _, bug := range bugs {
 			fails, fired := 0, 0
 			for seed := 1; seed <= *seeds; seed++ {
@@ -131,9 +131,9 @@ func matrixCommand(args []string) error {
 				if err != nil {
 					return err
 				}
-				if r.Report.Unconfirmed > 0 { // a ledger that doesn't answer is not a caught bug
-					print(os.Stdout, r)
-					return fmt.Errorf("a payment never got a clear yes, saved in %s", dir)
+				caught, err := caughtBug(r, dir)
+				if err != nil {
+					return err
 				}
 				again, err := harness.RunBroken(plan, *db, dir+"-replay", nil)
 				if err != nil {
@@ -147,14 +147,14 @@ func matrixCommand(args []string) error {
 				if len(r.Fired) > 0 {
 					fired++
 				}
-				if !r.Report.OK {
+				if caught {
 					fails++
 				}
 			}
 			if bug == "none" {
 				falseAlarms += fails
 			} else if fails > 0 {
-				caught = true
+				exposed = true
 			}
 			if fired == 0 {
 				fmt.Printf("%-22s", "fault can't happen")
@@ -162,7 +162,7 @@ func matrixCommand(args []string) error {
 				fmt.Printf("%-22s", fmt.Sprintf("caught %d of %d", fails, fired))
 			}
 		}
-		if caught {
+		if exposed {
 			detected++
 		}
 		fmt.Println()
@@ -174,6 +174,15 @@ func matrixCommand(args []string) error {
 		return errors.New("the matrix is not what it should be")
 	}
 	return nil
+}
+
+// caughtBug says whether the checker found a money problem. A ledger that doesn't answer is not a caught bug.
+func caughtBug(r harness.Result, dir string) (bool, error) {
+	if r.Report.Unconfirmed > 0 {
+		print(os.Stdout, r)
+		return false, fmt.Errorf("a payment never got a clear yes, saved in %s", dir)
+	}
+	return !r.Report.OK, nil
 }
 
 func print(w io.Writer, r harness.Result) {

@@ -77,3 +77,48 @@ func TestSavedResultComesBackWithItsJournal(t *testing.T) {
 		t.Errorf("%+v, %v", back.Journal, err)
 	}
 }
+
+func TestSameComparesEveryField(t *testing.T) {
+	base := try("t01", 1, "a", 5, checker.Succeeded, "")
+	for name, other := range map[string]checker.Attempt{
+		"ref":    try("t02", 1, "a", 5, checker.Succeeded, ""),
+		"try":    try("t01", 2, "a", 5, checker.Succeeded, ""),
+		"amount": try("t01", 1, "a", 6, checker.Succeeded, ""),
+		"answer": try("t01", 1, "a", 5, checker.NoAnswer, ""),
+	} {
+		a, b := Result{Plan: fault.Plan{Clients: 1}}, Result{Plan: fault.Plan{Clients: 1}}
+		a.Journal.Attempts, b.Journal.Attempts = []checker.Attempt{base}, []checker.Attempt{other}
+		if Same(a, b) {
+			t.Errorf("a different %s went unnoticed", name)
+		}
+	}
+}
+
+func TestSameIgnoresIDsInsideProblems(t *testing.T) {
+	const x, y, z = "11111111-aaaa-4bbb-8ccc-000000000001", "22222222-aaaa-4bbb-8ccc-000000000002", "33333333-aaaa-4bbb-8ccc-000000000003"
+	a, b, c := result(1, firstHit("a", "")), result(1, firstHit("a", "")), result(1, firstHit("a", ""))
+	a.Report.Problems = []string{"account " + x + ": balance is 1", "account " + y + ": balance is 2"}
+	b.Report.Problems = []string{"account " + x + ": balance is 2", "account " + z + ": balance is 1"} // sorted by ID, so the order moved
+	c.Report.Problems = []string{"account " + x + ": balance is 1", "account " + y + ": balance is 3"}
+	if !Same(a, b) {
+		t.Error("the same failure with new account IDs is the same result")
+	}
+	if Same(a, c) {
+		t.Error("another balance is another result")
+	}
+}
+
+func TestOrderOfFaultsMattersOnlyWithOneClient(t *testing.T) {
+	x, y := fault.Fired{Rule: fault.Rule{Fault: fault.LostCommitReply, N: 1}}, fault.Fired{Rule: fault.Rule{Fault: fault.LateReply, N: 2}}
+	for clients, want := range map[int]bool{1: false, 4: true} {
+		a, b := result(clients, firstHit("a", "")), result(clients, firstHit("a", ""))
+		a.Fired, b.Fired = []fault.Fired{x, y}, []fault.Fired{y, x}
+		if Same(a, b) != want {
+			t.Errorf("%d clients: Same is %v", clients, !want)
+		}
+		b.Fired = []fault.Fired{x, x}
+		if Same(a, b) {
+			t.Errorf("%d clients: other faults went unnoticed", clients)
+		}
+	}
+}

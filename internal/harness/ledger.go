@@ -54,7 +54,7 @@ func RunLedger(ctx context.Context, plan fault.Plan, stack *Stack, dir string) (
 	res := Result{Plan: plan}
 	// A replay uses the same seed again, so the name needs something new or the ledger would recognise the keys.
 	run := fmt.Sprintf("%d-%d", plan.Seed, time.Now().UnixNano())
-	api := ledgerAPI{base: stack.AppURL(), client: &http.Client{Timeout: 15 * time.Second}}
+	api := ledgerAPI{base: stack.AppURL, client: &http.Client{Timeout: 15 * time.Second}}
 
 	// Setup goes through the proxy too, but with no faults armed.
 	var accounts []string
@@ -85,7 +85,7 @@ func RunLedger(ctx context.Context, plan fault.Plan, stack *Stack, dir string) (
 	if err != nil {
 		return res, err
 	}
-	snapshot, err := ledgerSnapshot(ctx, stack.DirectDB(), accounts, wrote)
+	snapshot, err := ledgerSnapshot(ctx, stack.DirectDB, accounts, wrote)
 	if err != nil {
 		return res, err
 	}

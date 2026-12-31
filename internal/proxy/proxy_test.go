@@ -289,10 +289,46 @@ func TestLateReplyDoesNotBlameTheClientWhenTheProxyStops(t *testing.T) {
 	}
 }
 
+// The client here is a pipe, where a write waits until the other side reads. So while the client hasn't read its answer,
+// Postgres must already have been told that nothing more is coming.
+func TestResetStopsSendingBeforeTheClientGetsItsAnswer(t *testing.T) {
+	reply := message('C', "INSERT 0 1\x00") + message('Z', "T")
+	insert := message('Q', "INSERT\x00")
+	addr, got := serveScript(t, reply)
+	p := startProxy(t, addr)
+	p.Arm(fault.New([]fault.Rule{{Fault: fault.ResetMidTransaction, N: 1}}))
+	c, proxySide := net.Pipe()
+	defer c.Close()
+	s := newSession(p, 1, proxySide)
+	go func() { s.run(); s.hangUp() }()
+	c.Write(plainStartup)
+	c.Write([]byte(insert))
+	select {
+	case g := <-got: // sent once Postgres sees the end of the stream
+		if g != insert {
+			t.Errorf("Postgres got %q", g)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the answer went to the client while Postgres could still receive messages")
+	}
+	if answer, _ := io.ReadAll(c); string(answer) != reply {
+		t.Errorf("client got %q, want %q", answer, reply)
+	}
+}
+
+func TestLateReplyDoesNotTakeABadMessageForLeaving(t *testing.T) {
+	_, c, in := holdReply(t)
+	c.Write([]byte{'Q', 0, 0, 0, 1}) // an impossible length, so the proxy hangs up
+	io.ReadAll(c)
+	if in.Fired()[0].GaveUp {
+		t.Error("the proxy ended this, not the client")
+	}
+}
+
 func TestNothingSentAfterTheResetReplyReachesPostgres(t *testing.T) {
 	reply := message('C', "INSERT 0 1\x00") + message('Z', "T")
 	insert, next := message('Q', "INSERT\x00"), message('Q', "NEXT\x00")
-	for range 300 { // without the fix this is a race that the client only sometimes wins
+	for range 50 { // the same over real TCP
 		addr, got := serveScript(t, reply)
 		p := startProxy(t, addr)
 		p.Arm(fault.New([]fault.Rule{{Fault: fault.ResetMidTransaction, N: 1}}))

@@ -121,7 +121,7 @@ This is reproducible fault injection. The word has limits:
 - **Repeatable:** a seed always gives the same plan and the same transfers. With one request at a time, the same fault hits the same transfer. All 160 broken ledger runs and the first 50 real ledger runs were done
   twice and ended the same: same faults, same verdict, and the same answer to every try, in the same order.
 - **Not repeatable:** with several clients at once, the same rules fire, but which transfer is hit depends on who gets there first. Those runs show the ledger holds up under mixed
-  traffic. They are not exact replays, so `replay` only compares their totals.
+  traffic. They are not exact replays, so a replay of those only compares which rules fired and the totals.
 - `COMMIT`s are counted across all connections, because the ledger's connection pool can put any request on any connection. A rule can also be tied to one connection.
 
 ## What this doesn't prove

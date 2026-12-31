@@ -12,6 +12,8 @@ import (
 var (
 	pass   = checker.Report{OK: true, Tried: 1, Told: 1}
 	paid2x = checker.Report{Tried: 1, Told: 1, Duplicated: 1}
+	lost   = checker.Report{Tried: 1, Told: 1, Lost: 1}
+	half   = checker.Report{Tried: 1, Told: 1, Half: 1}
 	silent = checker.Report{Tried: 1, Unconfirmed: 1}
 )
 
@@ -44,6 +46,8 @@ func TestBatch(t *testing.T) {
 		{"sabotage replay differs", "sabotage", paid2x, pass, "replay of seed 7 ended differently", false},
 		{"sabotage is not caught", "sabotage", pass, pass, "prove nothing", false},
 		{"a dead ledger is not a caught sabotage", "sabotage", silent, silent, "never got a clear yes", true},
+		{"a lost payment is not a caught sabotage", "sabotage", lost, lost, "seed 7: failed for another reason", true},
+		{"a half stored payment is not either", "sabotage", half, half, "seed 7: failed for another reason", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			keep, err := runBatch(c.bug, c.first, c.replay)
@@ -54,5 +58,18 @@ func TestBatch(t *testing.T) {
 				t.Errorf("keep=%v", keep)
 			}
 		})
+	}
+}
+
+func TestAMatrixBoxOnlyCountsMoneyProblemsAsCaught(t *testing.T) {
+	for name, c := range map[string]struct {
+		report  checker.Report
+		caught  bool
+		wantErr bool
+	}{"pass": {pass, false, false}, "paid twice": {paid2x, true, false}, "no answer": {silent, false, true}} {
+		caught, err := caughtBug(harness.Result{Report: c.report}, "dir")
+		if caught != c.caught || (err != nil) != c.wantErr {
+			t.Errorf("%s: caught=%v err=%v", name, caught, err)
+		}
 	}
 }

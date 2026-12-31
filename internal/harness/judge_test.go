@@ -1,11 +1,18 @@
 package harness
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/jesthanpham/faultproxy/internal/checker"
 	"github.com/jesthanpham/faultproxy/internal/fault"
+	"github.com/jesthanpham/faultproxy/internal/proxy"
 )
 
 // A server that never says yes stores nothing, so no money is lost or doubled. The run must still fail.
@@ -18,6 +25,54 @@ func TestADeadLedgerFailsTheRun(t *testing.T) {
 				t.Errorf("%+v", r)
 			}
 		})
+	}
+}
+
+// The same through RunLedger: a server that opens accounts but answers 503 to every transfer. The lab Postgres stands in
+// for the ledger's database.
+func TestARealLedgerRunFailsWhenEveryTransferGetsA503(t *testing.T) {
+	db := labDB(t)
+	conn, err := pgx.Connect(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	_, err = conn.Exec(t.Context(), `
+		DROP SCHEMA IF EXISTS fake_ledger CASCADE;
+		CREATE SCHEMA fake_ledger;
+		CREATE TABLE fake_ledger.accounts (id text, balance_minor bigint);
+		CREATE TABLE fake_ledger.transfers (id text, kind text, from_account_id text, to_account_id text, amount_minor bigint, created_at timestamptz);
+		CREATE TABLE fake_ledger.entries (id bigint, transfer_id text, account_id text, amount_minor bigint);
+		INSERT INTO fake_ledger.accounts VALUES ('acc1', 1000000), ('acc2', 1000000), ('acc3', 1000000)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := 0
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/accounts":
+			opened++
+			w.WriteHeader(201)
+			fmt.Fprintf(w, `{"id":"acc%d"}`, opened)
+		case "/deposits":
+			w.WriteHeader(201)
+		default:
+			w.WriteHeader(503)
+		}
+	}))
+	defer app.Close()
+	p, err := proxy.Start("127.0.0.1:0", "127.0.0.1:1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	stack := &Stack{Proxy: p, AppURL: app.URL, DirectDB: db + "?search_path=fake_ledger"}
+	r, err := RunLedger(t.Context(), LedgerPlan(1, 1, 1, 1, ""), stack, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Report.OK || r.Report.Unconfirmed != 1 || len(r.Report.Problems) != 1 {
+		t.Errorf("%+v", r.Report)
 	}
 }
 

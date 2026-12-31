@@ -90,11 +90,11 @@ func ledgerCommand(args []string) error {
 	if keep {
 		fmt.Println("the ledger's containers are still up so you can look inside")
 	}
+	s.Seconds = int(time.Since(start).Seconds())
+	s.print()
 	if err != nil {
 		return err
 	}
-	s.Seconds = int(time.Since(start).Seconds())
-	s.print()
 	if *save != "" {
 		b, err := json.MarshalIndent(s, "", "  ")
 		if err != nil {
@@ -133,6 +133,10 @@ func (b batch) run(s *summary, do func(fault.Plan, string) (harness.Result, erro
 			print(os.Stdout, r)
 			return true, fmt.Errorf("seed %d: a transfer never got a clear yes, saved in %s", plan.Seed, folder)
 		}
+		if r.Report.Lost > 0 || r.Report.Half > 0 {
+			print(os.Stdout, r)
+			return true, fmt.Errorf("seed %d: failed for another reason than double payments, saved in %s", plan.Seed, folder)
+		}
 		if i < b.replays {
 			again, err := do(plan, folder+"-replay")
 			if err != nil {
@@ -153,7 +157,7 @@ func (b batch) run(s *summary, do func(fault.Plan, string) (harness.Result, erro
 			fmt.Printf("%d runs, %d passed, %.0f s\n", s.Runs, s.Passed, time.Since(start).Seconds())
 		}
 	}
-	if b.bug != "" && s.Passed == s.Runs {
+	if b.bug != "" && s.Duplicated == 0 {
 		return false, errors.New("the client was sabotaged and nothing was caught, so these runs prove nothing")
 	}
 	return false, nil

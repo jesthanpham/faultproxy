@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -27,6 +28,9 @@ const (
 	firstChunk = 64 << 10 // memory given to a message before its bytes arrive
 	maxStartup = 10000    // the limit Postgres uses for a first packet
 )
+
+// ErrMalformed means the bytes can't be a Postgres message.
+var ErrMalformed = errors.New("malformed message")
 
 // Message is one complete message. Raw is every byte of it, so it can be forwarded unchanged.
 type Message struct {
@@ -60,7 +64,7 @@ func (r *Reader) Next() (Message, error) {
 	}
 	n := binary.BigEndian.Uint32(head[1:])
 	if n < 4 || n > maxMessage {
-		return Message{}, fmt.Errorf("message %q has impossible length %d", head[0], n)
+		return Message{}, fmt.Errorf("%w: type %q, length %d", ErrMalformed, head[0], n)
 	}
 	// The length is only a claim until the bytes arrive, so the buffer grows with them instead of all at once.
 	size := 1 + int(n)
@@ -170,8 +174,8 @@ func (s *StatementSpotter) IsStatement(m Message) bool {
 
 // isCommitSQL compares the whole text, without comments, with the few ways to write a COMMIT. It isn't an SQL parser.
 func isCommitSQL(sql string) bool {
-	sql = strings.ToUpper(strings.Trim(withoutComments(sql), "; \t\r\n"))
-	words := strings.Join(strings.Fields(sql), " ")
+	words := strings.Join(strings.Fields(strings.ToUpper(withoutComments(sql))), " ")
+	words = strings.Trim(words, "; ")
 	words = strings.TrimSuffix(words, " AND CHAIN")
 	words = strings.TrimSuffix(words, " AND NO CHAIN")
 	switch words {
@@ -188,7 +192,11 @@ func withoutComments(sql string) string {
 	for sql != "" {
 		switch {
 		case strings.HasPrefix(sql, "--"):
-			_, sql, _ = strings.Cut(sql, "\n")
+			end := strings.IndexAny(sql, "\r\n")
+			if end < 0 {
+				end = len(sql)
+			}
+			sql = sql[end:]
 			out.WriteByte(' ')
 		case strings.HasPrefix(sql, "/*"):
 			sql = afterBlockComment(sql)
