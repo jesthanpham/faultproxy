@@ -13,6 +13,7 @@ const (
 	// LostCommitRequest closes the connection before the COMMIT reaches Postgres.
 	LostCommitRequest Kind = "lost_commit_request"
 	// ResetMidTransaction closes the connection after the Nth statement was done and answered.
+	// It is an ordinary close, not a forced TCP reset.
 	ResetMidTransaction Kind = "reset_mid_transaction"
 	// LateReply holds the COMMIT reply for a while, then sends it.
 	LateReply Kind = "late_reply"

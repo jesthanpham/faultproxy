@@ -37,13 +37,16 @@ flowchart LR
 A run fails if a confirmed transfer is missing, a transfer is stored more than once, money left one account and never arrived, or the total changed. A transfer with no
 clear answer may be stored zero times or once, never twice.
 
+A run also fails if any transfer never got a clear yes, even after all its retries. Every transfer in these runs is a valid one, so a ledger that is down or refuses everything doesn't pass
+just because no money moved.
+
 ## The four faults
 
 | Fault | What the proxy does | What the app can't tell |
 |---|---|---|
 | Lost commit reply | Lets the `COMMIT` happen, drops the reply, closes the connection | It was saved, but the app isn't sure |
 | Lost commit request | Closes the connection before the `COMMIT` reaches Postgres | It was not saved. Looks the same as the row above |
-| Reset mid-transaction | Closes the connection after the Nth statement in a transaction | Whether half the work was saved |
+| Reset mid-transaction | Closes the connection after the Nth statement in a transaction. An ordinary close, not a forced TCP reset | Whether half the work was saved |
 | Late reply | Holds the reply until the app has given up waiting | It was saved, but the app has moved on |
 
 ## Results
@@ -88,12 +91,14 @@ Needs Docker and Go 1.25+. The real ledger is expected next to this folder, in `
 
 ```bash
 docker compose up -d --wait                             # a throwaway Postgres for the broken ledger
-go test ./...
+REQUIRE_DB=1 go test ./...                              # without REQUIRE_DB, a missing Postgres only skips tests
 go run ./cmd/faultproxy matrix                          # the broken ledger table, about a minute
 go run ./cmd/faultproxy ledger -runs 300 -replays 50    # the real ledger, about 10 minutes
 go run ./cmd/faultproxy ledger -runs 100 -clients 4 -seed 1001
 go run ./cmd/faultproxy ledger -runs 20 -sabotage
 ```
+
+`go test` covers the proxy, the checker and the broken ledger. It never runs the real ledger. Only the `ledger` command does.
 
 Or redo every number above with one command:
 
@@ -114,18 +119,20 @@ To see one lost reply with your own eyes, run `scripts/lost-reply-demo.sh`. psql
 This is reproducible fault injection. The word has limits:
 
 - **Repeatable:** a seed always gives the same plan and the same transfers. With one request at a time, the same fault hits the same transfer. All 160 broken ledger runs and the first 50 real ledger runs were done
-  twice and ended the same.
+  twice and ended the same: same faults, same verdict, and the same answer to every try, in the same order.
 - **Not repeatable:** with several clients at once, the same rules fire, but which transfer is hit depends on who gets there first. Those runs show the ledger holds up under mixed
-  traffic. They are not exact replays.
+  traffic. They are not exact replays, so `replay` only compares their totals.
 - `COMMIT`s are counted across all connections, because the ledger's connection pool can put any request on any connection. A rule can also be tied to one connection.
 
 ## What this doesn't prove
 
 - 400 passing runs are evidence, not a proof. They cover these four faults, on transfers only. The ledger's holds, reversals and withdrawals were not tested here.
-- The proxy closes connections cleanly. It doesn't drop single packets, corrupt data or slow the network down.
+- The proxy closes connections the ordinary way. It doesn't force TCP resets, drop single packets, corrupt data or slow the network down.
+- A reset stops everything the client sends *after* it got the answer to the Nth statement. If a driver had already sent more without waiting (*pipelining*), those messages may
+  have reached Postgres before the cut. The proxy can't call them back.
 - Postgres stays up the whole time. Crashes of the app and the database are covered by the ledger's own crash test.
 - It speaks to clients in plain text only, and it doesn't spot a `COMMIT` hidden inside a longer string of statements.
-- It was run on one Mac with Docker Desktop, Postgres 17 and the pgjdbc and pgx drivers.
+- It was run on one Mac with OrbStack (it runs Docker containers), Postgres 17 and the pgjdbc and pgx drivers.
 
 ## The code
 

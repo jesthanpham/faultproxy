@@ -34,7 +34,7 @@ func StartStack(ctx context.Context, ledgerDir, override string) (*Stack, error)
 	if err := s.compose(ctx, "down", "-v", "--remove-orphans"); err != nil { // leftovers from a stopped run
 		return nil, err
 	}
-	// Docker makes host.docker.internal reach ports on this machine's own loopback address (checked on Docker Desktop).
+	// Docker makes host.docker.internal reach ports on this machine's own loopback address (checked on OrbStack).
 	p, err := proxy.Start("127.0.0.1:"+proxyPort, "127.0.0.1:"+dbPort, nil)
 	if err != nil {
 		return nil, err
