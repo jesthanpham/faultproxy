@@ -1,3 +1,4 @@
 /runs/
 /bin/
 .DS_Store
+/journal.jsonl
