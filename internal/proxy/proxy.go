@@ -3,10 +3,12 @@ package proxy
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jesthanpham/faultproxy/internal/fault"
@@ -83,7 +85,7 @@ func (p *Proxy) accept() {
 			return
 		}
 		p.lastID++
-		s := &session{p: p, id: p.lastID, client: c, fromClient: pgwire.NewReader(c), done: make(chan struct{})}
+		s := &session{p: p, id: p.lastID, client: c, fromClient: pgwire.NewReader(c), done: make(chan struct{}), left: make(chan struct{})}
 		p.open[s] = true
 		p.wg.Add(1)
 		p.mu.Unlock()
@@ -109,6 +111,9 @@ type session struct {
 	server net.Conn
 	done   chan struct{} // closed when the session is over
 	over   bool
+
+	left chan struct{} // closed when the client says goodbye or hangs up, not when the proxy does
+	cut  atomic.Bool   // set by a reset: nothing more goes to Postgres
 }
 
 func (s *session) log(format string, args ...any) {
@@ -195,10 +200,19 @@ func (s *session) login() bool {
 func (s *session) clientToServer() {
 	out := bufio.NewWriter(s.server)
 	var commits pgwire.CommitSpotter // watches from the start, because a name given early can be used much later
+	saidGoodbye := false
 	for {
 		m, err := s.fromClient.Next()
 		if err != nil {
+			// net.ErrClosed means the proxy closed this connection itself. Anything else is the client leaving.
+			if !saidGoodbye && !errors.Is(err, net.ErrClosed) {
+				close(s.left)
+			}
 			return
+		}
+		if s.cut.Load() {
+			s.log("-> %s, not sent because of the reset", describe(clientNames, m))
+			continue // keep reading, because the other direction still has to deliver its last reply
 		}
 		s.log("-> %s", describe(clientNames, m))
 		if commits.IsCommit(m) {
@@ -207,9 +221,24 @@ func (s *session) clientToServer() {
 				return
 			}
 		}
-		if !forward(out, m, s.fromClient) {
+		ok := forward(out, m, s.fromClient)
+		if m.Type == 'X' && !saidGoodbye { // Terminate. Some drivers send it and keep the socket open
+			saidGoodbye = true
+			close(s.left)
+		}
+		if !ok && !s.cut.Load() {
 			return
 		}
+	}
+}
+
+// stopSending makes sure nothing more reaches Postgres. Closing only the sending half of the connection does that
+// at once, even if the other goroutine is in the middle of a write, so no lock is needed and nothing can deadlock.
+// What was forwarded before this moment can't be called back.
+func (s *session) stopSending() {
+	s.cut.Store(true) // first, so a write that fails because of the next line isn't taken for a broken connection
+	if c, ok := s.server.(*net.TCPConn); ok {
+		c.CloseWrite()
 	}
 }
 
@@ -236,10 +265,16 @@ func (s *session) serverToClient() {
 				s.log("** %s on COMMIT %d: holding the reply for %d ms", rule.Fault, rule.N, rule.HoldMS)
 				select {
 				case <-time.After(time.Duration(rule.HoldMS) * time.Millisecond):
+				case <-s.left:
 				case <-s.done:
+				}
+				// When the client leaves, left is closed before done. So this is right whichever one ended the wait.
+				select {
+				case <-s.left:
 					s.log("** the client gave up before the reply was sent")
 					faults.ClientGaveUp(rule)
 					return
+				default:
 				}
 			}
 		}
@@ -250,12 +285,15 @@ func (s *session) serverToClient() {
 			}
 		}
 
-		if !forward(out, m, in) {
+		// ReadyForQuery ends the answer. Only then is the statement truly done, also outside a transaction.
+		// It also tells the client to go on, so sending has to stop before it is passed on.
+		if reset && m.Type == 'Z' {
+			s.stopSending()
+			out.Write(m.Raw)
+			out.Flush()
 			return
 		}
-		// ReadyForQuery ends the answer. Only then is the statement truly done, also outside a transaction.
-		if reset && m.Type == 'Z' {
-			out.Flush()
+		if !forward(out, m, in) {
 			return
 		}
 	}

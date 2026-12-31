@@ -238,21 +238,112 @@ func TestLateReplyArrivesLate(t *testing.T) {
 	}
 }
 
-func TestLateReplyNotesAClientThatGaveUp(t *testing.T) {
+// holdReply starts a session whose COMMIT reply is being held for a minute.
+func holdReply(t *testing.T) (*Proxy, net.Conn, *fault.Injector) {
+	t.Helper()
 	addr, _ := serveScript(t, message('C', "COMMIT\x00")+message('Z', "I"))
 	p := startProxy(t, addr)
 	in := fault.New([]fault.Rule{{Fault: fault.LateReply, N: 1, HoldMS: 60_000}})
 	p.Arm(in)
 	c := dial(t, p)
 	c.Write([]byte(string(plainStartup) + message('Q', "COMMIT\x00")))
-	for start := time.Now(); len(in.Fired()) == 0 && time.Since(start) < 5*time.Second; {
-		time.Sleep(time.Millisecond)
+	if !soon(func() bool { return len(in.Fired()) == 1 }) {
+		t.Fatal("the hold never started")
 	}
-	c.Close()
+	return p, c, in
+}
+
+// soon waits up to five seconds for something to become true.
+func soon(ok func() bool) bool {
 	for start := time.Now(); time.Since(start) < 5*time.Second; time.Sleep(time.Millisecond) {
-		if in.Fired()[0].GaveUp {
-			return
+		if ok() {
+			return true
 		}
 	}
-	t.Error("the client hung up during the hold and nobody noticed")
+	return false
+}
+
+func TestLateReplyNotesAClientThatHungUp(t *testing.T) {
+	_, c, in := holdReply(t)
+	c.Close()
+	if !soon(func() bool { return in.Fired()[0].GaveUp }) {
+		t.Error("the client hung up during the hold and nobody noticed")
+	}
+}
+
+func TestLateReplyNotesAClientThatSaidGoodbyeButKeptTheSocketOpen(t *testing.T) {
+	_, c, in := holdReply(t)
+	c.Write([]byte(message('X', ""))) // Terminate, which is what pgx sends before it waits for the server to close
+	if !soon(func() bool { return in.Fired()[0].GaveUp }) {
+		t.Error("the client sent Terminate during the hold and nobody noticed")
+	}
+}
+
+func TestLateReplyDoesNotBlameTheClientWhenTheProxyStops(t *testing.T) {
+	for range 50 { // the wrong answer would come from a race, so try more than once
+		p, _, in := holdReply(t)
+		p.Close()
+		if in.Fired()[0].GaveUp {
+			t.Fatal("the proxy shut down, the client was still waiting")
+		}
+	}
+}
+
+func TestNothingSentAfterTheResetReplyReachesPostgres(t *testing.T) {
+	reply := message('C', "INSERT 0 1\x00") + message('Z', "T")
+	insert, next := message('Q', "INSERT\x00"), message('Q', "NEXT\x00")
+	for range 300 { // without the fix this is a race that the client only sometimes wins
+		addr, got := serveScript(t, reply)
+		p := startProxy(t, addr)
+		p.Arm(fault.New([]fault.Rule{{Fault: fault.ResetMidTransaction, N: 1}}))
+		c := dial(t, p)
+		c.Write([]byte(string(plainStartup) + insert))
+		if _, err := io.ReadFull(c, make([]byte, len(reply))); err != nil {
+			t.Fatalf("the answer to the statement must still arrive: %v", err)
+		}
+		c.Write([]byte(next))
+		if g := <-got; g != insert {
+			t.Fatalf("Postgres got %q after the cut", g[len(insert):])
+		}
+		c.Close()
+		p.Close()
+	}
+}
+
+// A client that floods the proxy while Postgres has stopped reading leaves one direction stuck in a write.
+// The reset has to get through anyway.
+func TestResetDoesNotDeadlockWhenPostgresStopsReading(t *testing.T) {
+	reply := message('C', "INSERT 0 1\x00") + message('Z', "T")
+	stuck := make(chan struct{})
+	addr := fakePostgres(t, func(c net.Conn) {
+		defer c.Close()
+		io.ReadFull(c, make([]byte, len(plainStartup)))
+		<-stuck
+		c.Write([]byte(reply))
+		time.Sleep(5 * time.Second) // never reads again
+	})
+	p := startProxy(t, addr)
+	p.Arm(fault.New([]fault.Rule{{Fault: fault.ResetMidTransaction, N: 1}}))
+	c := dial(t, p)
+	c.Write(plainStartup)
+	go func() {
+		flood := []byte(message('Q', "FLOOD\x00"))
+		for {
+			if _, err := c.Write(flood); err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(time.Second) // long enough to fill every buffer on the way
+	close(stuck)
+	if _, err := io.ReadFull(c, make([]byte, len(reply))); err != nil {
+		t.Fatalf("the answer never arrived: %v", err)
+	}
+	done := make(chan struct{})
+	go func() { p.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the proxy is stuck")
+	}
 }
